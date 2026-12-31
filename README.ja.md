@@ -155,6 +155,8 @@ nonce関数は文字列を返す必要があります。不正な戻り値や関
 用途: リクエストごとのHTMLを検査し、既知のマッピングで難読化して返す。
 
 事前計算APIでは、mapping/pageの作成時と配信時に同じ追加属性を指定してください。
+どちらの配信APIも、同じマッピングで事前エンコードした文字（バリアントを含む）を受け付けます。
+それ以外のPUA文字には引き続き未マップ文字のポリシーが適用されます。
 `precomputeHtml` は属性とポリシーをページに保存し、`servePrecomputed` は毎回現在の
 `rawHtml` を再検査します。`precomputeMapping` / `getRotatingMapping` は
 `{ obfuscatedAttributes }` でヒント内の属性文字を抽出し、

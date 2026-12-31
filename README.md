@@ -163,6 +163,8 @@ current `rawHtml` on every delivery. `precomputeMapping` and
 `getRotatingMapping` accept `{ obfuscatedAttributes }` for hint extraction,
 while `serveWithMapping` accepts both `HtmlContentOptions` and the delivery
 callback. An `"error"` policy rejects before a font ticket is issued.
+Both delivery APIs accept text already encoded with the same mapping, including its variants.
+Other PUA characters are still checked against the unmapped character policy.
 
 ```ts
 const page = await obfuscator.precomputeHtml(template, [".secret"], {

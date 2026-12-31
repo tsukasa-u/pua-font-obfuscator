@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   FontObfuscator,
+  encodeText,
   UnmappedCharacterError,
   type PrecomputedPage,
 } from "../lib/index.ts";
@@ -118,7 +119,7 @@ it("distinguishes rotating precomputed pages by body, attributes and policy", as
 
 it("includes configured data attributes in rotating mapping hints", async () => {
   const obfuscator = createObfuscator(["A"]);
-  const hint = `<input data-obf-label="漢">`;
+  const hint = `<script>const marker = "<!--";</script><input data-obf-label="漢">`;
   const withoutAttribute = await obfuscator.getRotatingMapping(hint);
   const withAttribute = await obfuscator.getRotatingMapping(hint, {
     obfuscatedAttributes: ["data-obf-label"],
@@ -128,9 +129,32 @@ it("includes configured data attributes in rotating mapping hints", async () => 
   expect(withAttribute.mapping["漢"]).toBeDefined();
 });
 
+it("accepts existing primary and variant glyphs at delivery but rejects unrelated PUA", async () => {
+  const obfuscator = new FontObfuscator({ fontUrl: TEST_FONT_URL, alphabet: ["A"], variantCount: 2 });
+  const selectors = [".secret"];
+  const options = { unmappedCharacterPolicy: "error", devMode: true } as const;
+  const page = await obfuscator.precomputeHtml('<p class="secret">A</p>', selectors, options);
+  const mapping = await obfuscator.precomputeMapping("A");
+  function encodedHtml(current: typeof mapping) {
+    const encoded = encodeText("A", current.mapping) + String.fromCodePoint(current.variants.A[1]);
+    return `<p class="secret">${encoded}</p>`;
+  }
+  const mapped = await obfuscator.serveWithMapping(encodedHtml(mapping), selectors, mapping, options);
+  const served = await obfuscator.servePrecomputed({ ...page, rawHtml: encodedHtml(page) }, options);
+  expect(mapped).toContain(encodedHtml(mapping));
+  expect(served).toContain(encodedHtml(page));
+  for (const output of [mapped, served]) {
+    expect(output).toContain("@font-face");
+    expect(output).not.toContain("_dev_warning");
+  }
+  await expect(obfuscator.serveWithMapping(
+    '<p class="secret">\u{F0000}</p>', selectors, mapping, options,
+  )).rejects.toThrow(UnmappedCharacterError);
+});
+
 it("propagates mapping-hint attributes through precomputeMapping and serveWithMapping", async () => {
   const obfuscator = createObfuscator(["A"]);
-  const hint = `<input data-obf-label="秘密">`;
+  const hint = `<textarea><!--</textarea><input data-obf-label="秘密">`;
   const mapping = await obfuscator.precomputeMapping(hint, {
     obfuscatedAttributes: ["data-obf-label"],
   });

@@ -532,11 +532,8 @@ const USER_VISIBLE_ATTRIBUTE_NAMES: ReadonlySet<string> = new Set([
 ]);
 const NO_OBFUSCATED_ATTRIBUTES: ReadonlySet<string> = new Set();
 
-function extractUserVisibleAttributeText(
-  fragment: string,
-  obfuscatedAttributes: ReadonlySet<string> = NO_OBFUSCATED_ATTRIBUTES,
-): string {
-  let out = "";
+// Scan forward once, ignoring comments and markup-like text inside raw elements.
+function* structuralTags(fragment: string) {
   let i = 0;
   let noParseTag: string | null = null;
 
@@ -544,7 +541,7 @@ function extractUserVisibleAttributeText(
     const lt = fragment.indexOf("<", i);
     if (lt === -1) break;
 
-    if (fragment.startsWith("<!--", lt)) {
+    if (!noParseTag && fragment.startsWith("<!--", lt)) {
       const end = fragment.indexOf("-->", lt + 4);
       i = end === -1 ? fragment.length : end + 3;
       continue;
@@ -555,16 +552,32 @@ function extractUserVisibleAttributeText(
       continue;
     }
 
+    if (!/[A-Za-z/!?]/.test(fragment[lt + 1] ?? "")) {
+      i = lt + 1;
+      continue;
+    }
     const tagEnd = indexOfTagEnd(fragment, lt + 1);
     const rawTag = fragment.slice(lt, tagEnd + 1);
     const tagName = parseTagName(rawTag);
-
-    if (/^<\s*\//.test(rawTag)) {
-      if (tagName && noParseTag === tagName) noParseTag = null;
-      i = tagEnd + 1;
-      continue;
+    i = tagEnd + 1;
+    if (!tagName) continue;
+    const closing = rawTag.startsWith("</");
+    if (closing) {
+      noParseTag = null;
+    } else if (tagName === "script" || tagName === "style" || tagName === "textarea" || tagName === "title") {
+      noParseTag = tagName;
     }
+    yield { rawTag, tagName, closing, start: lt };
+  }
+}
 
+function extractUserVisibleAttributeText(
+  fragment: string,
+  obfuscatedAttributes: ReadonlySet<string> = NO_OBFUSCATED_ATTRIBUTES,
+): string {
+  let out = "";
+  for (const { rawTag, closing } of structuralTags(fragment)) {
+    if (closing) continue;
     for (const attr of parseTagAttributes(rawTag)) {
       if (attr.value === undefined) continue;
       if (
@@ -575,12 +588,6 @@ function extractUserVisibleAttributeText(
       }
     }
 
-    const selfClose = /\/\s*>$/.test(rawTag);
-    if (!selfClose && (tagName === "script" || tagName === "style" || tagName === "textarea")) {
-      noParseTag = tagName;
-    }
-
-    i = tagEnd + 1;
   }
 
   return out;
@@ -637,6 +644,26 @@ function collectVisibleCharsAndFreqs(
 
 function isHtmlWhitespace(ch: string): boolean {
   return ch === " " || ch === "\t" || ch === "\n" || ch === "\f" || ch === "\r";
+}
+
+// Only emitted codepoints are valid pre-encoded input, not arbitrary PUA text.
+function excludeEncodedCharacters(
+  frequencies: Map<string, number>,
+  mapping: Record<string, number>,
+  variants: Record<string, number[]> = {},
+): void {
+  let hasPotentialEncodedText = false;
+  for (const ch of frequencies.keys()) {
+    if (ch.codePointAt(0)! >= PUA_START) {
+      hasPotentialEncodedText = true;
+      break;
+    }
+  }
+  if (!hasPotentialEncodedText) return;
+  for (const cp of Object.values(mapping)) frequencies.delete(String.fromCodePoint(cp));
+  for (const codes of Object.values(variants)) {
+    for (const cp of codes) frequencies.delete(String.fromCodePoint(cp));
+  }
 }
 
 function collectUnmappedCharacterEvents(
@@ -1882,32 +1909,10 @@ function obfuscateSelectorScopeHtml(
 }
 
 function injectBeforeEndTag(html: string, tag: string, injection: string): string {
-  const needle = `</${tag}>`;
-  // Unicode case conversion can change string length (e.g. U+0130), invalidating offsets.
-  const lowerHtml = html.replace(/[A-Z]/g, (ch) => ch.toLowerCase());
-  // Build a list of ranges where textual `</tag>` tokens are not structural HTML
-  // closers (comments, script/style/textarea contents). Without this, a fake
-  // `</head>` inside a comment can steal the insertion point.
-  const noParseRanges: Array<[number, number]> = [];
-  const noParseRes = [
-    /<!--([\s\S]*?)-->/g,
-    /<(?:script|style|textarea)\b[^>]*>[\s\S]*?<\/(?:script|style|textarea)>/gi,
-  ];
-  for (const noParseRe of noParseRes) {
-    let npm: RegExpExecArray | null;
-    while ((npm = noParseRe.exec(html)) !== null) {
-      noParseRanges.push([npm.index, npm.index + npm[0].length]);
-    }
+  let idx = html.length;
+  for (const { closing, tagName, start } of structuralTags(html)) {
+    if (closing && tagName === tag) idx = start;
   }
-
-  let idx = lowerHtml.lastIndexOf(needle);
-  while (idx !== -1) {
-    const inside = noParseRanges.some(([start, end]) => idx >= start && idx < end);
-    if (!inside) break;
-    idx = lowerHtml.lastIndexOf(needle, idx - 1);
-  }
-
-  if (idx === -1) return html + injection;
   return html.slice(0, idx) + injection + html.slice(idx);
 }
 
@@ -2328,6 +2333,7 @@ export class FontObfuscator {
       normalizedSelectors,
       obfuscatedAttributes,
     );
+    excludeEncodedCharacters(freqs, mapping, variants);
     const sourceFont = await this.loadSourceFont();
     reportUnmappedCharacterEvents(
       collectUnmappedCharacterEvents(freqs, mapping, sourceFont),
@@ -2344,12 +2350,7 @@ export class FontObfuscator {
         obfuscatedAttributes,
       );
       if (options.devMode ?? this.devMode) {
-        const unmappedChars = this.findUnmappedChars(
-          html,
-          mapping,
-          normalizedSelectors,
-          obfuscatedAttributes,
-        );
+        const unmappedChars = this.findUnmappedChars(freqs, mapping);
         if (unmappedChars.size > 0) {
           unchanged = injectBeforeEndTag(
             unchanged,
@@ -2389,12 +2390,7 @@ export class FontObfuscator {
 
     const devMode = options.devMode ?? this.devMode;
     if (devMode) {
-      const unmappedChars = this.findUnmappedChars(
-        html,
-        mapping,
-        normalizedSelectors,
-        obfuscatedAttributes,
-      );
+      const unmappedChars = this.findUnmappedChars(freqs, mapping);
       if (unmappedChars.size > 0) {
         out = injectBeforeEndTag(
           out,
@@ -2550,6 +2546,7 @@ export class FontObfuscator {
       selectors,
       obfuscatedAttributes,
     );
+    excludeEncodedCharacters(freqs, mapping, variants);
     const sourceFont = await this.loadSourceFont();
     reportUnmappedCharacterEvents(
       collectUnmappedCharacterEvents(freqs, mapping, sourceFont),
@@ -2566,12 +2563,7 @@ export class FontObfuscator {
         obfuscatedAttributes,
       );
       if (options.devMode ?? this.devMode) {
-        const unmappedChars = this.findUnmappedChars(
-          source,
-          mapping,
-          selectors,
-          obfuscatedAttributes,
-        );
+        const unmappedChars = this.findUnmappedChars(freqs, mapping);
         if (unmappedChars.size > 0) {
           unchanged = injectBeforeEndTag(
             unchanged,
@@ -2612,12 +2604,7 @@ export class FontObfuscator {
 
     const devMode = options.devMode ?? this.devMode;
     if (devMode) {
-      const unmappedChars = this.findUnmappedChars(
-        source,
-        mapping,
-        selectors,
-        obfuscatedAttributes,
-      );
+      const unmappedChars = this.findUnmappedChars(freqs, mapping);
       if (unmappedChars.size > 0) {
         out = injectBeforeEndTag(
           out,
@@ -2691,7 +2678,7 @@ export class FontObfuscator {
         html, selectors, mapping, variants, secureRandU32(), obfuscatedAttributes,
       );
       if (options.devMode ?? this.devMode) {
-        const unmapped = this.findUnmappedChars(html, mapping, selectors, obfuscatedAttributes);
+        const unmapped = this.findUnmappedChars(freqs, mapping);
         if (unmapped.size > 0) {
           out = injectBeforeEndTag(
             out,
@@ -2717,7 +2704,7 @@ export class FontObfuscator {
     const devMode = options.devMode ?? this.devMode;
     let unmappedChars: Set<string> | null = null;
     if (devMode) {
-      unmappedChars = this.findUnmappedChars(html, mapping, selectors, obfuscatedAttributes);
+      unmappedChars = this.findUnmappedChars(freqs, mapping);
     }
 
     const family = options.fontFamilyName ?? `Obf_${ticket.token.slice(0, 8)}`;
@@ -2771,99 +2758,12 @@ export class FontObfuscator {
   }
 
   private findUnmappedChars(
-    html: string,
+    frequencies: ReadonlyMap<string, number>,
     mapping: Record<string, number>,
-    selectors: string[],
-    obfuscatedAttributes: readonly string[] = [],
   ): Set<string> {
     const unmapped = new Set<string>();
-
-    // Walk the HTML using the same selector-scope logic as obfuscateSelectorScopeHtml.
-    // Only collect chars from within selector-matched element subtrees so that text
-    // outside the protected selectors does not generate false-positive warnings.
-    const sets = buildSelectorSets(selectors);
-    if (sets.ids.size === 0 && sets.classes.size === 0) return unmapped;
-
-    const obfuscatedAttributeSet = new Set(obfuscatedAttributes);
-    const stack: SelectorFrame[] = [];
-    let targetDepth = 0;
-    let noParseDepth = 0;
-    let i = 0;
-
-    const collectUnmapped = (text: string) => {
-      for (const { ch } of decodeHtmlTextUnits(text, true)) {
-        if (!isHtmlWhitespace(ch) && mapping[ch] === undefined) {
-          unmapped.add(ch);
-        }
-      }
-    };
-
-    while (i < html.length) {
-      if (html[i] !== "<") {
-        const next = html.indexOf("<", i);
-        const end = next === -1 ? html.length : next;
-        if (targetDepth > 0 && noParseDepth === 0) {
-          collectUnmapped(html.slice(i, end));
-        }
-        i = end;
-        continue;
-      }
-
-      if (noParseDepth === 0 && html.startsWith("<!--", i)) {
-        const end = html.indexOf("-->", i + 4);
-        i = end === -1 ? html.length : end + 3;
-        continue;
-      }
-
-      if (noParseDepth > 0) {
-        let innerTag = "";
-        for (let k = stack.length - 1; k >= 0; k--) {
-          if (stack[k].inNoParseScope) { innerTag = stack[k].tagName; break; }
-        }
-        if (innerTag && !startsWithClosingTagAt(html, i, innerTag)) {
-          i++;
-          continue;
-        }
-      }
-
-      const tagEnd = indexOfTagEnd(html, i + 1);
-      const rawTag = html.slice(i, tagEnd + 1);
-
-      if (/^<\s*\//.test(rawTag)) {
-        const closeName = parseTagName(rawTag);
-        if (closeName) {
-          for (let k = stack.length - 1; k >= 0; k--) {
-            if (stack[k].tagName !== closeName) continue;
-            for (let p = stack.length - 1; p >= k; p--) {
-              const frame = stack.pop()!;
-              if (frame.inTargetScope) targetDepth -= 1;
-              if (frame.inNoParseScope) noParseDepth -= 1;
-            }
-            break;
-          }
-        }
-        i = tagEnd + 1;
-        continue;
-      }
-
-      const tagName = parseTagName(rawTag);
-      const selfClose = /\/\s*>$/.test(rawTag) || (tagName !== null && HTML_VOID_ELEMENTS.has(tagName));
-      const noParseTag = tagName === "script" || tagName === "style" || tagName === "textarea";
-      const inTargetScope = targetDepth > 0 || matchesSelectorSets(rawTag, sets);
-
-      // Collect unmapped chars from user-visible attributes (placeholder, alt, title…)
-      // of elements that are themselves matched or are inside a matched subtree.
-      if (inTargetScope && noParseDepth === 0) {
-        collectUnmapped(extractUserVisibleAttributeText(rawTag, obfuscatedAttributeSet));
-      }
-
-      if (tagName && !selfClose) {
-        stack.push({ tagName, inTargetScope, inNoParseScope: noParseTag });
-        if (inTargetScope) targetDepth += 1;
-        if (noParseTag) noParseDepth += 1;
-      }
-
-      i = tagEnd + 1;
+    for (const ch of frequencies.keys()) {
+      if (mapping[ch] === undefined) unmapped.add(ch);
     }
 
     return unmapped;

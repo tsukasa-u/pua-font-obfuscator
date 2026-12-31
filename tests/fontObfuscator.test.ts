@@ -1097,6 +1097,15 @@ it("obfuscateHtml: fake </head> inside comments does not hijack style injection 
   expect(fontFace).toBeLessThan(firstHeadClose);
 });
 
+it("ignores quoted, raw-text and unclosed comment end-tag lookalikes during style injection", async () => {
+  const obf = new FontObfuscator({ fontUrl: TEST_FONT_URL });
+  const body = `<body><p class="a">Hello</p><div data-note="</head>"></div>` +
+    `<script>const text = "</style></head>";</script><!-- unfinished </head>`;
+  const out = await obf.obfuscateHtml(`<html><head></HEAD >${body}`, { selectors: [".a"] });
+  expect(out).toContain("</style></HEAD ><body>");
+  expect(out).toContain(body.slice(body.indexOf("<div")));
+});
+
 it("obfuscateHtml: data-title is not treated as visible title attribute (Bug fix regression)", async () => {
   const obf = new FontObfuscator({
     fontUrl:
