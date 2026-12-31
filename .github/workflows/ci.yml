@@ -24,13 +24,8 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: pnpm
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: latest
-
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile --config.recursive-install=true
+        run: pnpm install --frozen-lockfile
 
       - name: Type check
         run: pnpm check
@@ -40,9 +35,3 @@ jobs:
 
       - name: Verify examples
         run: pnpm verify:examples
-
-      - name: Workers dry-run bundle check
-        run: pnpm --dir examples/cloudflare-workers exec wrangler deploy --dry-run
-
-      - name: Build package
-        run: pnpm build

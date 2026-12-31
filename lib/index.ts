@@ -8,11 +8,17 @@ export {
   type BudgetPolicy,
   type VariantAllocator,
   type BudgetDegradeEvent,
+  type HtmlContentOptions,
+  type UnmappedCharacterEvent,
+  type UnmappedCharacterPolicy,
+  UnmappedCharacterError,
+  type MappingHintOptions,
   type FontObfuscatorOptions,
   type ObfuscateHtmlOptions,
   type PrecomputedPage,
   type PrecomputedMapping,
   type ServePrecomputedOptions,
+  type ServeWithMappingOptions,
 } from "./fontObfuscator.ts";
 
 export {

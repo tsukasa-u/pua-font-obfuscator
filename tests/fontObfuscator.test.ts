@@ -1,5 +1,6 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as opentypeModule from "opentype.js";
+import { installTestFontFetchMock, TEST_FONT_URL } from "./helpers/fontFixture.ts";
 import {
   FontObfuscator,
   encodeText,
@@ -10,6 +11,29 @@ import {
 } from "../lib/index.ts";
 
 const opentype = (opentypeModule as { default?: unknown }).default ?? opentypeModule;
+
+beforeEach(installTestFontFetchMock);
+afterEach(() => vi.unstubAllGlobals());
+
+it("times out a stalled font body after receiving the response headers", async () => {
+  vi.useFakeTimers();
+  try {
+    vi.stubGlobal("fetch", async (_url: string, { signal }: { signal: AbortSignal }) =>
+      new Response(new ReadableStream({
+        start(controller) {
+          signal.addEventListener("abort", () => controller.error(signal.reason));
+        },
+      })));
+    const obf = new FontObfuscator({ fontUrl: TEST_FONT_URL });
+    const result = obf.obfuscateHtml("<p class='t'>Hello</p>", { selectors: [".t"] });
+    await Promise.all([
+      expect(result).rejects.toThrow("font fetch timed out"),
+      vi.advanceTimersByTimeAsync(30_000),
+    ]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("maybeHandleFontRequest returns null for unrelated path", async () => {
   const obf = new FontObfuscator({
@@ -57,7 +81,7 @@ it("obfuscateHtml keeps html unchanged when selectors are empty", async () => {
 it("obfuscateHtml injects @font-face style for configured selectors", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = "<html><head></head><body><p class=\"a\">Hello</p></body></html>";
@@ -72,7 +96,7 @@ it("obfuscateHtml injects @font-face style for configured selectors", async () =
 it("obfuscateHtml never injects client mapping script", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = "<html><head></head><body><p class=\"a\">Hello</p></body></html>";
@@ -86,7 +110,7 @@ it("obfuscateHtml never injects client mapping script", async () => {
 it("obfuscateHtml PUA-encodes kanji found in html text (server-side only)", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = "<html><head></head><body><p class=\"a\">感じと漢字の確認</p></body></html>";
@@ -102,7 +126,7 @@ it("obfuscateHtml PUA-encodes kanji found in html text (server-side only)", asyn
 it("obfuscateHtml removes protected plaintext from delivered html", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = "<html><head></head><body><p class='a'>Sensitive123</p><p id='secret'>TopSecret!</p></body></html>";
@@ -115,7 +139,7 @@ it("obfuscateHtml removes protected plaintext from delivered html", async () => 
 it("obfuscateHtml rejects unsafe selectors", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   await expect(
@@ -128,7 +152,7 @@ it("obfuscateHtml rejects unsafe selectors", async () => {
 it("obfuscateHtml rejects unsupported complex selectors", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   await expect(
@@ -141,7 +165,7 @@ it("obfuscateHtml rejects unsupported complex selectors", async () => {
 it("obfuscateHtml emits strong 64-hex signature in font URL", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const out = await obf.obfuscateHtml("<html><head></head><body><p class='a'>Hello</p></body></html>", {
@@ -176,7 +200,7 @@ it("devMode option accepts boolean flag", async () => {
 it("getRotatingMapping(hintHtml) includes kanji found in hint html", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const hintHtml = "<html><head></head><body><p>このテキストは難読化されます</p></body></html>";
@@ -190,7 +214,7 @@ it("getRotatingMapping(hintHtml) includes kanji found in hint html", async () =>
 it("preEncodeShuffled keeps deterministic lookup via indices", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const pm = await obf.precomputeMapping("<html><body><p>0123456789</p></body></html>");
@@ -218,7 +242,7 @@ it("preEncodeShuffled keeps deterministic lookup via indices", async () => {
 it("encodeText can emit multiple variants for same digit when variants are provided", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const pm = await obf.precomputeMapping("<html><body><p>0123456789</p></body></html>");
@@ -233,7 +257,7 @@ it("encodeText can emit multiple variants for same digit when variants are provi
 it("obfuscateDictionary preserves keys and obfuscates all values", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const pm = await obf.precomputeMapping("<html><body><p>Hello こんにちは</p></body></html>");
@@ -255,7 +279,7 @@ it("obfuscateDictionary preserves keys and obfuscates all values", async () => {
 it("obfuscateI18nDictionary preserves language/key structure", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const pm = await obf.precomputeMapping("<html><body><p>Hello こんにちは</p></body></html>");
@@ -279,7 +303,7 @@ it("obfuscateI18nDictionary preserves language/key structure", async () => {
 it("obfuscateStringLeaves obfuscates only string leaves", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const pm = await obf.precomputeMapping("<html><body><p>Hello idle done</p></body></html>");
@@ -308,7 +332,7 @@ it("obfuscateStringLeaves obfuscates only string leaves", async () => {
 it("variantCount allocates multiple PUA variants for non-digit characters", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     variantCount: 4,
   });
 
@@ -332,7 +356,7 @@ it("variantCount allocates multiple PUA variants for non-digit characters", asyn
 it("variantCount and digitVariantCount are independent: digits use max", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     variantCount: 2,
     digitVariantCount: 6,
   });
@@ -347,7 +371,7 @@ it("variantCount and digitVariantCount are independent: digits use max", async (
 it("variantCount and digitVariantCount are independent: larger variantCount still applies to digits", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     variantCount: 5,
     digitVariantCount: 2,
   });
@@ -360,7 +384,7 @@ it("variantCount and digitVariantCount are independent: larger variantCount stil
 
 it("generated font preserves source legal/attribution name records", async () => {
   const fontUrl =
-    "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf";
+    TEST_FONT_URL;
   const obf = new FontObfuscator({ fontUrl });
 
   const html = "<html><head></head><body><p class=\"a\">A0漢字</p></body></html>";
@@ -414,7 +438,7 @@ it("obfuscateSelectorScopeHtml does not corrupt text after void elements with ta
   // in the same parent element must NOT be obfuscated.
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = `<html><head></head><body>
@@ -508,7 +532,7 @@ it("adaptive mode calls onBudgetDegrade and still produces output when variants 
 
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     alphabet,
     variantCount: 16,
     budgetPolicy: "adaptive",
@@ -533,7 +557,7 @@ it("adaptive mode calls onBudgetDegrade and still produces output when variants 
 it("adaptive mode with class-weighted allocator produces valid obfuscated output", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     budgetPolicy: "adaptive",
     variantAllocator: "class-weighted",
   });
@@ -552,7 +576,7 @@ it("adaptive mode with uniform allocator matches legacy output structure", async
   const makeObf = (policy: import("../lib/index.ts").BudgetPolicy) =>
     new FontObfuscator({
       fontUrl:
-        "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+        TEST_FONT_URL,
       budgetPolicy: policy,
       variantAllocator: "uniform",
     });
@@ -575,7 +599,7 @@ it("adaptive mode with uniform allocator matches legacy output structure", async
 it("adaptive mode with frequency-weighted allocator produces valid obfuscated output", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     budgetPolicy: "adaptive",
     variantAllocator: "frequency-weighted",
   });
@@ -591,7 +615,7 @@ it("adaptive mode with frequency-weighted allocator produces valid obfuscated ou
 it("frequency-weighted allocator uses frequency profile in scramble cache key", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     budgetPolicy: "adaptive",
     variantAllocator: "frequency-weighted",
     variantCount: 2,
@@ -629,7 +653,7 @@ it("charClass: ASCII symbol chars [\\]^_`{|}~ are not classified as latin (Bug f
   // content still produces valid output (no throw, font-face injected).
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     budgetPolicy: "adaptive",
     variantAllocator: "class-weighted",
   });
@@ -732,7 +756,7 @@ it("buildScramble: glyph names are unique even with maximum variantCount (Bug fi
   // guaranteed unique since each PUA slot is assigned to exactly one glyph.
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     variantCount: 4,
     digitVariantCount: 8,
     budgetPolicy: "adaptive",
@@ -766,7 +790,7 @@ it("serveWithMapping: devMode panel is shown when instance devMode is true (Bug 
   // per-call option), so no warning panel was ever shown regardless of devMode setting.
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     devMode: true,
   });
 
@@ -789,7 +813,7 @@ it("servePrecomputed: devMode option in ServePrecomputedOptions is forwarded (Bu
   // Verify that passing devMode: false suppresses the panel (compile-time + runtime check).
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = `<html><head></head><body><p class="a">Hello</p></body></html>`;
@@ -816,7 +840,7 @@ it("adapters: devMode option is passed through to obfuscateHtml (Bug fix regress
 
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   let capturedHtml = "";
@@ -983,7 +1007,7 @@ it("scrambleFont: colliding alphabet hashes do not reuse the wrong cached font (
   // previous hashCharList() implementation.
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const firstAlphabet = [".", " ", "'", "'"];
@@ -1008,7 +1032,7 @@ it("obfuscateHtml: selected text is not penalized by large non-selected content 
   const html = `<html><head></head><body><div>${outside}</div><p class="a">A</p></body></html>`;
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     budgetPolicy: "strict",
     variantCount: 16,
   });
@@ -1021,7 +1045,7 @@ it("obfuscateHtml: selected text is not penalized by large non-selected content 
 it("precomputeHtml: unquoted visible attribute values inside selected scope are added to the candidate alphabet", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const page = await obf.precomputeHtml(
@@ -1037,7 +1061,7 @@ it("precomputeHtml: unquoted visible attribute values inside selected scope are 
 it("obfuscateHtml: user-visible attribute values inside selected scope are not left as plaintext (Bug fix regression)", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = "<html><head></head><body><input class=\"a\" placeholder=\"Secret123\" title=\"Hint\"></body></html>";
@@ -1048,10 +1072,19 @@ it("obfuscateHtml: user-visible attribute values inside selected scope are not l
   expect(out).not.toContain("Hint");
 });
 
+it("keeps style offsets intact after Unicode text and transforms targets after raw comment markers", async () => {
+  const obf = new FontObfuscator({ fontUrl: TEST_FONT_URL, alphabet: ["A"] });
+  const head = `<html><head><title>İ</title><script>const marker = "<!--";</script>`;
+  const html = `${head}</head><body><span class="t">秘密</span></body></html>`;
+  const out = await obf.obfuscateHtml(html, { selectors: [".t"] });
+  expect(out).toContain(`${head}<style>`);
+  expect(out).toMatch(/<\/style><\/head><body><span class="t">[\uE000-\uF8FF]{2}<\/span>/);
+});
+
 it("obfuscateHtml: fake </head> inside comments does not hijack style injection point (Bug fix regression)", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = "<html><head><title>x</title></head><body><!-- fake </head> --><p class=\"a\">Hello</p></body></html>";
@@ -1067,7 +1100,7 @@ it("obfuscateHtml: fake </head> inside comments does not hijack style injection 
 it("obfuscateHtml: data-title is not treated as visible title attribute (Bug fix regression)", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = "<html><head></head><body><div class=\"a\" data-title=\"SecretMeta\">Hello</div></body></html>";
@@ -1079,7 +1112,7 @@ it("obfuscateHtml: data-title is not treated as visible title attribute (Bug fix
 it("obfuscateHtml: data-id is not treated as a real id attribute for selector matching (Bug fix regression)", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = "<html><head></head><body><div data-id=\"secret\">Hello</div></body></html>";
@@ -1091,7 +1124,7 @@ it("obfuscateHtml: data-id is not treated as a real id attribute for selector ma
 it("obfuscateHtml: data-class is not treated as a real class attribute for selector matching (Bug fix regression)", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = "<html><head></head><body><div data-class=\"secret\">World</div></body></html>";
@@ -1103,7 +1136,7 @@ it("obfuscateHtml: data-class is not treated as a real class attribute for selec
 it("obfuscateHtml: id/class tokens inside another attribute value do not trigger selector matching (Bug fix regression)", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const htmlId = "<html><head></head><body><div data-x=\"foo id=secret\">Hello</div></body></html>";
@@ -1118,7 +1151,7 @@ it("obfuscateHtml: id/class tokens inside another attribute value do not trigger
 it("obfuscateHtml: visible-attribute rewrite does not touch title= tokens inside another attribute value", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = "<html><head></head><body><div class=\"a\" data-x=\"meta title=KEEP\">Hello</div></body></html>";
@@ -1132,7 +1165,7 @@ it("obfuscateHtml: visible-attribute rewrite does not touch title= tokens inside
 it("devMode: unmapped user-visible attribute characters are reported in the warning panel (Bug fix regression)", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     devMode: true,
     alphabet: ["A", "B", "C"],
   });
@@ -1150,7 +1183,7 @@ it("getRotatingMapping: different hintHtml inputs produce isolated cached mappin
   // so later callers could miss their own hinted characters.
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     alphabet: ["A"],
   });
 
@@ -1165,7 +1198,7 @@ it("getRotatingMapping: different hintHtml inputs produce isolated cached mappin
 it("serveWithMapping: named entities in selected text nodes are obfuscated as visible characters (Bug fix regression)", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const pm = await obf.precomputeMapping("<html><body><p>A&B</p></body></html>");
@@ -1182,7 +1215,7 @@ it("serveWithMapping: named entities in selected text nodes are obfuscated as vi
 it("serveWithMapping: named entities in selected visible attributes are obfuscated as visible characters (Bug fix regression)", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const pm = await obf.precomputeMapping("<html><body><p>A&B</p></body></html>");
@@ -1199,7 +1232,7 @@ it("serveWithMapping: named entities in selected visible attributes are obfuscat
 it("serveWithMapping: extended named entities (e.g. &copy;) in selected text nodes are obfuscated as one visible character", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const pm = await obf.precomputeMapping("<html><body><p>A©B</p></body></html>");
@@ -1216,7 +1249,7 @@ it("serveWithMapping: extended named entities (e.g. &copy;) in selected text nod
 it("serveWithMapping: extended named entities (e.g. &copy;) in selected visible attributes are obfuscated as one visible character", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const pm = await obf.precomputeMapping("<html><body><p>A©B</p></body></html>");
@@ -1233,7 +1266,7 @@ it("serveWithMapping: extended named entities (e.g. &copy;) in selected visible 
 it("serveWithMapping: named entities that decode to multiple code points (e.g. &fjlig;) are fully obfuscated in text", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const pm = await obf.precomputeMapping("<html><body><p>AfjB</p></body></html>");
@@ -1251,7 +1284,7 @@ it("serveWithMapping: named entities that decode to multiple code points (e.g. &
 it("serveWithMapping: named entities that decode to multiple code points are fully obfuscated in visible attributes", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const pm = await obf.precomputeMapping("<html><body><p>AfjB</p></body></html>");
@@ -1269,7 +1302,7 @@ it("serveWithMapping: named entities that decode to multiple code points are ful
 it("precomputeMapping: visible attribute chars are collected even when quoted value contains '>'", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     alphabet: ["A"],
   });
 
@@ -1288,7 +1321,7 @@ it("obfuscateSelectorScopeHtml: closing tags inside textarea raw content do not 
   // This caused text AFTER the noparse block to be left unobfuscated.
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   // The textarea content contains `</div>` which must NOT pop the outer div.
@@ -1306,7 +1339,7 @@ it("obfuscateSelectorScopeHtml: closing tags inside textarea raw content do not 
 it("obfuscateSelectorScopeHtml: script block with closing tag of selected element does not corrupt stack (Bug fix regression)", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html =
@@ -1330,7 +1363,7 @@ it("getRotatingPrecomputedPage: different selectors produce isolated cache entri
   // (key, selectors) pair maps to an independent cache entry.
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html1 = `<html><head></head><body><p class="page1">Alpha</p></body></html>`;
@@ -1384,7 +1417,7 @@ it("constructor accepts large alphabet in bmp+supplementary mode", () => {
 it("obfuscateHtml emits bmp unicode-range in default mode", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
   });
 
   const html = "<html><head></head><body><p class=\"a\">Hello</p></body></html>";
@@ -1397,7 +1430,7 @@ it("obfuscateHtml emits bmp unicode-range in default mode", async () => {
 it("obfuscateHtml emits supplementary unicode-range when enabled", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     puaPlaneMode: "bmp+supplementary",
   });
 
@@ -1410,7 +1443,7 @@ it("obfuscateHtml emits supplementary unicode-range when enabled", async () => {
 it("servePrecomputed emits supplementary unicode-range when enabled", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     puaPlaneMode: "bmp+supplementary",
   });
 
@@ -1424,7 +1457,7 @@ it("servePrecomputed emits supplementary unicode-range when enabled", async () =
 it("serveWithMapping emits supplementary unicode-range when enabled", async () => {
   const obf = new FontObfuscator({
     fontUrl:
-      "https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/Japanese/NotoSansCJKjp-Regular.otf",
+      TEST_FONT_URL,
     puaPlaneMode: "bmp+supplementary",
   });
 
@@ -1434,4 +1467,3 @@ it("serveWithMapping emits supplementary unicode-range when enabled", async () =
 
   expect(out).toContain("unicode-range:U+E000-F8FF, U+F0000-FFFFD, U+100000-10FFFD");
 });
-

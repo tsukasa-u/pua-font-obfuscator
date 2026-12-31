@@ -1,70 +1,25 @@
 # Examples
 
-This directory contains practical integration samples.
+Run `pnpm install --frozen-lockfile` at the repository root, then choose one command below. Each command builds the package before serving the demo. The first request downloads Noto Sans JP.
 
-## Quick Use
+| Example | Command | URL | What to look for |
+| --- | --- | --- | --- |
+| [Fetch](fetch/main.ts) | `pnpm example:fetch` | http://localhost:8003/ | Compare `.secret` with the unchanged `.plain` in the HTML source. |
+| [Hono](hono/main.ts) | `pnpm example:hono` | http://localhost:8001/ | One adapter handles both `/` and `/pre-encoded` plus font requests. |
+| [React SSR](react/main.tsx) | `pnpm example:react` | http://localhost:8020/ | Compare per-request transformation on `/` with a rotating precomputed page on `/pre-encoded`. |
 
-1. Build once from repository root:
+Only server-rendered HTML is transformed. Hydration and subsequent client-side DOM changes are not covered.
 
-```bash
-pnpm build
-```
+## Verification
 
-1. Run full smoke verification:
+Stop the demo servers first. The smoke check builds the package and fetches HTML and fonts. The optional browser check also verifies font loading in Chromium.
 
 ```bash
 pnpm verify:examples
+pnpm exec playwright install chromium --only-shell
 pnpm exec tsx scripts/playwright-browser-test.ts
 ```
 
-## Framework Examples
+## Supplementary PUA
 
-- Next: [next](next)
-- Nuxt: [nuxt](nuxt)
-- Remix: [remix](remix)
-- SvelteKit: [sveltekit](sveltekit)
-- SolidStart: [solidstart](solidstart)
-- Express: [express](express)
-- Fastify: [fastify](fastify)
-- Hono: [hono](hono)
-- Astro: [astro](astro)
-- Fetch/React/Vue: [fetch](fetch), [react](react), [vue](vue)
-
-## Important Boundary
-
-Obfuscation applies to server-rendered HTML transformed by middleware/adapters.
-
-When hydration or client-side DOM updates happen after the initial response, those updates are outside the server-side obfuscation guarantee.
-Interactive samples intentionally avoid numeric counters because client-side arithmetic makes those relationships too easy to infer.
-
-- Next/Nuxt/Remix: `/` is the interactive UI/state demo and `/protected` is the obfuscated HTML demo
-- Astro: `/` is the client-side DOM update demo, while `/pre-encoded` is the obfuscated HTML demo
-- Vue: this sample is SSR-only and does not hydrate client state
-
-## Enabling Supplementary PUA
-
-Examples use the default `puaPlaneMode: "bmp"` (6400 slots).
-If your character set is large and you hit PUA capacity limits, set `puaPlaneMode: "bmp+supplementary"` (137468 slots) where each example creates `FontObfuscator`.
-
-```ts
-const obfuscator = new FontObfuscator({
-  fontUrl: "https://.../NotoSansJP[wght].ttf",
-  fontRoutePrefix: "/_obf/font",
-  puaPlaneMode: "bmp+supplementary",
-});
-```
-
-Main integration points:
-
-- Next: `next/app/protected/route.ts`
-- Nuxt: `nuxt/server/utils/obfuscator.ts`
-- Remix: `remix/app/obfuscator.server.ts`
-- SvelteKit: `sveltekit/src/hooks.server.ts`
-- SolidStart: `solidstart/src/utils/obfuscator.ts`
-- Astro: `astro/src/middleware.ts`
-- Vue: `vue/main.ts`
-- Express: `express/src/index.ts`
-- Fastify: `fastify/src/index.ts`
-- Hono: `hono/src/index.ts`
-
-Supplementary mode is experimental. Validate rendering on target browsers before production rollout.
+Each entry point creates a `FontObfuscator`. If the default BMP capacity (6,400 slots) is insufficient, set `puaPlaneMode: "bmp+supplementary"` (137,468 slots) in its constructor. This is experimental; verify rendering in your target browsers.
