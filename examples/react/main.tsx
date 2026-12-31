@@ -8,6 +8,7 @@
 
 import { renderToStaticMarkup } from "react-dom/server";
 import { FontObfuscator } from "pua-font-obfuscator";
+import { OBFUSCATE_SELECTOR } from "pua-font-obfuscator/react";
 import { serveFetch } from "../../lib/nodeServer.ts";
 import { ReactPage } from "./src/Page.tsx";
 
@@ -23,7 +24,7 @@ const obfuscator = new FontObfuscator({
     console.warn(`[pua-font-obfuscator] variant shortfall: ${e.variantShortfall}/${e.totalChars} chars`),
 });
 
-const SELECTORS = [".secret"];
+const SELECTORS = [OBFUSCATE_SELECTOR];
 
 function renderPage(pathname: string): string {
   return "<!doctype html>" + renderToStaticMarkup(<ReactPage pathname={pathname} />);
@@ -35,11 +36,16 @@ async function baseHandler(req: Request): Promise<Response> {
     return new Response("Not Found", { status: 404 });
   }
   const rawHtml = renderPage(pathname);
-  const html = await obfuscator.obfuscateHtml(rawHtml, {
-    selectors: SELECTORS,
+  const options = {
     pageKey: pathname,
     clientFingerprint: obfuscator.getClientFingerprint(req),
-  });
+  };
+  const html = pathname === "/pre-encoded"
+    ? await obfuscator.servePrecomputed(
+      await obfuscator.getRotatingPrecomputedPage(rawHtml, SELECTORS, pathname),
+      options,
+    )
+    : await obfuscator.obfuscateHtml(rawHtml, { ...options, selectors: SELECTORS });
 
   return new Response(html, {
     headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },

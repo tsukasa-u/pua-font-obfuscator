@@ -20,7 +20,10 @@
     "main.ts",
     "lib/**/*.ts",
     "types/**/*.d.ts",
-    "examples/**/*.{ts,tsx,js,jsx}",
-    "tests/**/*.ts"
+    "examples/**/*.ts",
+    "examples/**/*.tsx",
+    "scripts/playwright-browser-test.ts",
+    "tests/**/*.ts",
+    "tests/**/*.tsx"
   ]
 }

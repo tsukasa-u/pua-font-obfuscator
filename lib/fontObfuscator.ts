@@ -74,6 +74,42 @@ export interface BudgetDegradeEvent {
   slotsAvailable: number;
 }
 
+export type UnmappedCharacterPolicy = "preserve" | "error";
+
+export interface HtmlContentOptions {
+  /** Exact additional `data-obf-*` attributes to obfuscate within selected elements. */
+  obfuscatedAttributes?: string[];
+  /** How to handle selected characters that cannot be represented by the generated mapping. */
+  unmappedCharacterPolicy?: UnmappedCharacterPolicy;
+}
+
+export interface MappingHintOptions {
+  /** Exact additional `data-obf-*` attributes to include from hint HTML. */
+  obfuscatedAttributes?: string[];
+}
+
+export interface UnmappedCharacterEvent {
+  reason: "missing-source-glyph" | "missing-from-mapping";
+  occurrenceCount: number;
+  uniqueCount: number;
+}
+
+export class UnmappedCharacterError extends Error {
+  readonly code = "ERR_UNMAPPED_CHARACTERS";
+  readonly events: readonly UnmappedCharacterEvent[];
+
+  constructor(events: readonly UnmappedCharacterEvent[]) {
+    const summary = events
+      .map((event) =>
+        `${event.reason} (occurrences=${event.occurrenceCount}, unique=${event.uniqueCount})`
+      )
+      .join("; ");
+    super(`Selected content contains unmapped characters: ${summary}`);
+    this.name = "UnmappedCharacterError";
+    this.events = events.map((event) => ({ ...event }));
+  }
+}
+
 export interface FontObfuscatorOptions {
   /**
    * URL of the source font file (TTF or WOFF2).  Must use the `http` or `https`
@@ -208,9 +244,11 @@ export interface FontObfuscatorOptions {
   onBudgetDegrade?: (event: BudgetDegradeEvent) => void;
 }
 
-export interface ObfuscateHtmlOptions {
+export interface ObfuscateHtmlOptions extends HtmlContentOptions {
   /** CSS selectors whose contained text nodes will be PUA-encoded (e.g. `[".secret", "#price"]`). */
   selectors: string[];
+  /** Nonce added to generated inline style elements for CSP integration. */
+  styleNonce?: string;
   /** Override the generated `font-family` name injected into the `@font-face` rule. */
   fontFamilyName?: string;
   /**
@@ -230,6 +268,8 @@ export interface ObfuscateHtmlOptions {
    * {@link FontObfuscator.getClientFingerprint}.
    */
   clientFingerprint?: string;
+  /** Receives aggregated, character-free details when `preserve` leaves text unmapped. */
+  onUnmappedCharacter?: (event: UnmappedCharacterEvent) => void;
 }
 
 /**
@@ -269,6 +309,10 @@ export interface PrecomputedPage {
   candidateFrequencies: Record<string, number>;
   /** Normalised selectors that were obfuscated. */
   selectors: string[];
+  /** Snapshot of the additional visible attributes included in the mapping. */
+  obfuscatedAttributes?: string[];
+  /** Policy used when the page mapping was generated. */
+  unmappedCharacterPolicy?: UnmappedCharacterPolicy;
 }
 
 export interface ServePrecomputedOptions {
@@ -278,11 +322,18 @@ export interface ServePrecomputedOptions {
   clientFingerprint?: string;
   /** Override the generated `font-family` name. */
   fontFamilyName?: string;
+  /** Nonce added to generated inline style elements for CSP integration. */
+  styleNonce?: string;
   /**
    * Show a floating dev panel listing characters in the HTML that are not
    * covered by the font mapping.  Overrides the instance-level `devMode`.
    */
   devMode?: boolean;
+  /** Receives character-free unmapped summaries for this delivery. */
+  onUnmappedCharacter?: (event: UnmappedCharacterEvent) => void;
+}
+
+export interface ServeWithMappingOptions extends ServePrecomputedOptions, HtmlContentOptions {
 }
 
 /**
@@ -472,8 +523,17 @@ function defaultAlphabet(): string[] {
   return out;
 }
 
-function extractUserVisibleAttributeText(fragment: string): string {
-  let out = "";
+const USER_VISIBLE_ATTRIBUTE_NAMES: ReadonlySet<string> = new Set([
+  "placeholder",
+  "aria-label",
+  "aria-placeholder",
+  "title",
+  "alt",
+]);
+const NO_OBFUSCATED_ATTRIBUTES: ReadonlySet<string> = new Set();
+
+// Scan forward once, ignoring comments and markup-like text inside raw elements.
+function* structuralTags(fragment: string) {
   let i = 0;
   let noParseTag: string | null = null;
 
@@ -481,7 +541,7 @@ function extractUserVisibleAttributeText(fragment: string): string {
     const lt = fragment.indexOf("<", i);
     if (lt === -1) break;
 
-    if (fragment.startsWith("<!--", lt)) {
+    if (!noParseTag && fragment.startsWith("<!--", lt)) {
       const end = fragment.indexOf("-->", lt + 4);
       i = end === -1 ? fragment.length : end + 3;
       continue;
@@ -492,35 +552,42 @@ function extractUserVisibleAttributeText(fragment: string): string {
       continue;
     }
 
+    if (!/[A-Za-z/!?]/.test(fragment[lt + 1] ?? "")) {
+      i = lt + 1;
+      continue;
+    }
     const tagEnd = indexOfTagEnd(fragment, lt + 1);
     const rawTag = fragment.slice(lt, tagEnd + 1);
     const tagName = parseTagName(rawTag);
-
-    if (/^<\s*\//.test(rawTag)) {
-      if (tagName && noParseTag === tagName) noParseTag = null;
-      i = tagEnd + 1;
-      continue;
+    i = tagEnd + 1;
+    if (!tagName) continue;
+    const closing = rawTag.startsWith("</");
+    if (closing) {
+      noParseTag = null;
+    } else if (tagName === "script" || tagName === "style" || tagName === "textarea" || tagName === "title") {
+      noParseTag = tagName;
     }
+    yield { rawTag, tagName, closing, start: lt };
+  }
+}
 
+function extractUserVisibleAttributeText(
+  fragment: string,
+  obfuscatedAttributes: ReadonlySet<string> = NO_OBFUSCATED_ATTRIBUTES,
+): string {
+  let out = "";
+  for (const { rawTag, closing } of structuralTags(fragment)) {
+    if (closing) continue;
     for (const attr of parseTagAttributes(rawTag)) {
       if (attr.value === undefined) continue;
       if (
-        attr.nameLower === "placeholder" ||
-        attr.nameLower === "aria-label" ||
-        attr.nameLower === "aria-placeholder" ||
-        attr.nameLower === "title" ||
-        attr.nameLower === "alt"
+        USER_VISIBLE_ATTRIBUTE_NAMES.has(attr.nameLower) ||
+        obfuscatedAttributes.has(attr.nameLower)
       ) {
         out += `${attr.value} `;
       }
     }
 
-    const selfClose = /\/\s*>$/.test(rawTag);
-    if (!selfClose && (tagName === "script" || tagName === "style" || tagName === "textarea")) {
-      noParseTag = tagName;
-    }
-
-    i = tagEnd + 1;
   }
 
   return out;
@@ -531,6 +598,7 @@ function obfuscateUserVisibleAttributes(
   mapping: Record<string, number>,
   variants?: Record<string, number[]>,
   variantSeed?: number,
+  obfuscatedAttributes: ReadonlySet<string> = NO_OBFUSCATED_ATTRIBUTES,
 ): string {
   const attrs = parseTagAttributes(rawTag);
   if (attrs.length === 0) return rawTag;
@@ -540,11 +608,8 @@ function obfuscateUserVisibleAttributes(
     const attr = attrs[i];
     if (attr.valueStart < 0 || attr.valueEnd < attr.valueStart) continue;
     if (
-      attr.nameLower !== "placeholder" &&
-      attr.nameLower !== "aria-label" &&
-      attr.nameLower !== "aria-placeholder" &&
-      attr.nameLower !== "title" &&
-      attr.nameLower !== "alt"
+      !USER_VISIBLE_ATTRIBUTE_NAMES.has(attr.nameLower) &&
+      !obfuscatedAttributes.has(attr.nameLower)
     ) continue;
 
     const encoded = obfuscateTextWithMapping(
@@ -554,7 +619,10 @@ function obfuscateUserVisibleAttributes(
       variantSeed,
       true,
     );
-    out = out.slice(0, attr.valueStart) + encoded + out.slice(attr.valueEnd + 1);
+    const escaped = encoded.replace(/["'<>]/g, escapeHtmlTextChar);
+    const quote = rawTag[attr.valueStart - 1];
+    const serialized = quote === '"' || quote === "'" ? escaped : `"${escaped}"`;
+    out = out.slice(0, attr.valueStart) + serialized + out.slice(attr.valueEnd + 1);
   }
   return out;
 }
@@ -566,7 +634,7 @@ function collectVisibleCharsAndFreqs(
   freqs: Map<string, number>,
 ): void {
   for (const { ch } of decodeHtmlTextUnits(text, true)) {
-    if (/\s/u.test(ch)) continue;
+    if (isHtmlWhitespace(ch)) continue;
     freqs.set(ch, (freqs.get(ch) ?? 0) + 1);
     if (seen.has(ch)) continue;
     seen.add(ch);
@@ -574,11 +642,94 @@ function collectVisibleCharsAndFreqs(
   }
 }
 
-function extractTextDataFromHtml(html: string): CandidateAlphabetData {
+function isHtmlWhitespace(ch: string): boolean {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\f" || ch === "\r";
+}
+
+// Only emitted codepoints are valid pre-encoded input, not arbitrary PUA text.
+function excludeEncodedCharacters(
+  frequencies: Map<string, number>,
+  mapping: Record<string, number>,
+  variants: Record<string, number[]> = {},
+): void {
+  let hasPotentialEncodedText = false;
+  for (const ch of frequencies.keys()) {
+    if (ch.codePointAt(0)! >= PUA_START) {
+      hasPotentialEncodedText = true;
+      break;
+    }
+  }
+  if (!hasPotentialEncodedText) return;
+  for (const cp of Object.values(mapping)) frequencies.delete(String.fromCodePoint(cp));
+  for (const codes of Object.values(variants)) {
+    for (const cp of codes) frequencies.delete(String.fromCodePoint(cp));
+  }
+}
+
+function collectUnmappedCharacterEvents(
+  frequencies: ReadonlyMap<string, number>,
+  mapping: Record<string, number>,
+  sourceFont: { charToGlyphIndex(character: string): number },
+): UnmappedCharacterEvent[] {
+  const summaries = new Map<
+    UnmappedCharacterEvent["reason"],
+    { occurrenceCount: number; characters: Set<string> }
+  >([
+    ["missing-source-glyph", { occurrenceCount: 0, characters: new Set() }],
+    ["missing-from-mapping", { occurrenceCount: 0, characters: new Set() }],
+  ]);
+
+  for (const [character, occurrenceCount] of frequencies) {
+    const reason = sourceFont.charToGlyphIndex(character) <= 0
+      ? "missing-source-glyph"
+      : mapping[character] === undefined
+      ? "missing-from-mapping"
+      : null;
+    if (reason === null) continue;
+    const summary = summaries.get(reason)!;
+    summary.occurrenceCount += occurrenceCount;
+    summary.characters.add(character);
+  }
+
+  return [...summaries].flatMap(([reason, summary]) =>
+    summary.occurrenceCount === 0
+      ? []
+      : [{
+        reason,
+        occurrenceCount: summary.occurrenceCount,
+        uniqueCount: summary.characters.size,
+      }]
+  );
+}
+
+function reportUnmappedCharacterEvents(
+  events: readonly UnmappedCharacterEvent[],
+  policy: UnmappedCharacterPolicy,
+  callback?: (event: UnmappedCharacterEvent) => void,
+): void {
+  if (events.length === 0) return;
+  if (policy === "error") throw new UnmappedCharacterError(events);
+
+  for (const event of events) {
+    if (callback) {
+      callback({ ...event });
+    } else {
+      console.warn(
+        `[FontObfuscator] Unmapped characters preserved: reason=${event.reason} ` +
+        `occurrences=${event.occurrenceCount} unique=${event.uniqueCount}`,
+      );
+    }
+  }
+}
+
+function extractTextDataFromHtml(
+  html: string,
+  obfuscatedAttributes: readonly string[] = [],
+): CandidateAlphabetData {
   // Also extract characters from user-visible attribute values (placeholder, aria-label, alt, title).
   // These are rendered to the user but live inside tags, so the strip-tags pass below would miss them.
   // Characters appearing only in these attributes must still be included in the font alphabet.
-  const attrText = extractUserVisibleAttributeText(html);
+  const attrText = extractUserVisibleAttributeText(html, new Set(obfuscatedAttributes));
 
   const stripped = attrText + html
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
@@ -597,7 +748,11 @@ function extractTextDataFromHtml(html: string): CandidateAlphabetData {
   return { alphabet: chars, freqs };
 }
 
-function extractTextDataFromSelectorScopeHtml(html: string, selectors: string[]): CandidateAlphabetData {
+function extractTextDataFromSelectorScopeHtml(
+  html: string,
+  selectors: string[],
+  obfuscatedAttributes: readonly string[] = [],
+): CandidateAlphabetData {
   const sets = buildSelectorSets(selectors);
   if (sets.ids.size === 0 && sets.classes.size === 0) {
     return { alphabet: [], freqs: new Map<string, number>() };
@@ -606,6 +761,7 @@ function extractTextDataFromSelectorScopeHtml(html: string, selectors: string[])
   const chars: string[] = [];
   const seen = new Set<string>();
   const freqs = new Map<string, number>();
+  const obfuscatedAttributeSet = new Set(obfuscatedAttributes);
   const stack: SelectorFrame[] = [];
   let targetDepth = 0;
   let noParseDepth = 0;
@@ -622,7 +778,7 @@ function extractTextDataFromSelectorScopeHtml(html: string, selectors: string[])
       continue;
     }
 
-    if (html.startsWith("<!--", i)) {
+    if (noParseDepth === 0 && html.startsWith("<!--", i)) {
       const end = html.indexOf("-->", i + 4);
       i = end === -1 ? html.length : end + 3;
       continue;
@@ -669,7 +825,12 @@ function extractTextDataFromSelectorScopeHtml(html: string, selectors: string[])
     const inTargetScope = targetDepth > 0 || matchesSelectorSets(rawTag, sets);
 
     if (inTargetScope && noParseDepth === 0) {
-      collectVisibleCharsAndFreqs(extractUserVisibleAttributeText(rawTag), seen, chars, freqs);
+      collectVisibleCharsAndFreqs(
+        extractUserVisibleAttributeText(rawTag, obfuscatedAttributeSet),
+        seen,
+        chars,
+        freqs,
+      );
     }
 
     if (tagName && !selfClose) {
@@ -1121,6 +1282,48 @@ function normalizeSelectors(selectors: string[]): string[] {
     out.push(s);
   }
   return out;
+}
+
+function normalizeObfuscatedAttributes(attributes: string[] | undefined): string[] {
+  if (attributes === undefined) return [];
+  const rawAttributes: unknown = attributes;
+  if (!Array.isArray(rawAttributes)) {
+    throw new TypeError("obfuscatedAttributes must be an array of exact data-obf-* names");
+  }
+
+  const normalized = new Set<string>();
+  for (const attribute of rawAttributes) {
+    if (typeof attribute !== "string") {
+      throw new TypeError("obfuscatedAttributes entries must be strings");
+    }
+    const name = attribute.trim().toLowerCase();
+    if (!/^data-obf-[a-z0-9][a-z0-9._:-]*$/.test(name)) {
+      throw new TypeError(
+        "obfuscatedAttributes entries must be exact data-obf-* names without wildcards",
+      );
+    }
+    normalized.add(name);
+  }
+  return [...normalized].sort();
+}
+
+function normalizeUnmappedCharacterPolicy(policy: unknown): UnmappedCharacterPolicy {
+  if (policy === undefined) return "preserve";
+  if (policy === "preserve" || policy === "error") return policy;
+  throw new TypeError('unmappedCharacterPolicy must be "preserve" or "error"');
+}
+
+function normalizeStyleNonce(nonce: unknown): string | undefined {
+  if (nonce === undefined) return undefined;
+  if (typeof nonce !== "string") {
+    throw new TypeError("styleNonce must be a string");
+  }
+  return nonce;
+}
+
+function styleNonceAttribute(nonce: string | undefined): string {
+  if (nonce === undefined) return "";
+  return ` nonce="${[...nonce].map(escapeHtmlTextChar).join("")}"`;
 }
 
 function normalizePageKey(value: string | undefined): string {
@@ -1607,10 +1810,12 @@ function obfuscateSelectorScopeHtml(
   mapping: Record<string, number>,
   variants?: Record<string, number[]>,
   variantSeed?: number,
+  obfuscatedAttributes: readonly string[] = [],
 ): string {
   const sets = buildSelectorSets(selectors);
   if (sets.ids.size === 0 && sets.classes.size === 0) return html;
 
+  const obfuscatedAttributeSet = new Set(obfuscatedAttributes);
   const stack: SelectorFrame[] = [];
   let targetDepth = 0;
   let noParseDepth = 0;
@@ -1629,7 +1834,7 @@ function obfuscateSelectorScopeHtml(
       continue;
     }
 
-    if (html.startsWith("<!--", i)) {
+    if (noParseDepth === 0 && html.startsWith("<!--", i)) {
       const end = html.indexOf("-->", i + 4);
       const stop = end === -1 ? html.length : end + 3;
       out += html.slice(i, stop);
@@ -1681,7 +1886,13 @@ function obfuscateSelectorScopeHtml(
     const noParseTag = tagName === "script" || tagName === "style" || tagName === "textarea";
     const inTargetScope = targetDepth > 0 || matchesSelectorSets(rawTag, sets);
     const outTag = inTargetScope && noParseDepth === 0
-      ? obfuscateUserVisibleAttributes(rawTag, mapping, variants, variantSeed)
+      ? obfuscateUserVisibleAttributes(
+        rawTag,
+        mapping,
+        variants,
+        variantSeed,
+        obfuscatedAttributeSet,
+      )
       : rawTag;
 
     if (tagName && !selfClose) {
@@ -1698,31 +1909,10 @@ function obfuscateSelectorScopeHtml(
 }
 
 function injectBeforeEndTag(html: string, tag: string, injection: string): string {
-  const needle = `</${tag}>`;
-  const lowerHtml = html.toLowerCase();
-  // Build a list of ranges where textual `</tag>` tokens are not structural HTML
-  // closers (comments, script/style/textarea contents). Without this, a fake
-  // `</head>` inside a comment can steal the insertion point.
-  const noParseRanges: Array<[number, number]> = [];
-  const noParseRes = [
-    /<!--([\s\S]*?)-->/g,
-    /<(?:script|style|textarea)\b[^>]*>[\s\S]*?<\/(?:script|style|textarea)>/gi,
-  ];
-  for (const noParseRe of noParseRes) {
-    let npm: RegExpExecArray | null;
-    while ((npm = noParseRe.exec(html)) !== null) {
-      noParseRanges.push([npm.index, npm.index + npm[0].length]);
-    }
+  let idx = html.length;
+  for (const { closing, tagName, start } of structuralTags(html)) {
+    if (closing && tagName === tag) idx = start;
   }
-
-  let idx = lowerHtml.lastIndexOf(needle);
-  while (idx !== -1) {
-    const inside = noParseRanges.some(([start, end]) => idx >= start && idx < end);
-    if (!inside) break;
-    idx = lowerHtml.lastIndexOf(needle, idx - 1);
-  }
-
-  if (idx === -1) return html + injection;
   return html.slice(0, idx) + injection + html.slice(idx);
 }
 
@@ -2008,7 +2198,15 @@ export class FontObfuscator {
    *   .replace('_preIdx=[]',  `_preIdx=${JSON.stringify(indices)}`);
    * ```
    */
-  async precomputeHtml(html: string, selectors: string[]): Promise<PrecomputedPage> {
+  async precomputeHtml(
+    html: string,
+    selectors: string[],
+    options: HtmlContentOptions = {},
+  ): Promise<PrecomputedPage> {
+    const obfuscatedAttributes = normalizeObfuscatedAttributes(options.obfuscatedAttributes);
+    const unmappedCharacterPolicy = normalizeUnmappedCharacterPolicy(
+      options.unmappedCharacterPolicy,
+    );
     const normalizedSelectors = normalizeSelectors(selectors);
     if (normalizedSelectors.length === 0) {
       return {
@@ -2020,18 +2218,37 @@ export class FontObfuscator {
         mapping: {},
         variants: {},
         selectors: [],
+        obfuscatedAttributes,
+        unmappedCharacterPolicy,
       };
     }
-    const { alphabet: candidateAlphabet, freqs } = this.buildCandidateAlphabetData(html, normalizedSelectors);
+    const { alphabet: candidateAlphabet, freqs } = this.buildCandidateAlphabetData(
+      html,
+      normalizedSelectors,
+      obfuscatedAttributes,
+    );
     const candidateFrequencies = toFrequencyRecord(freqs);
+    const sourceFont = await this.loadSourceFont();
+    const hasUsableSourceGlyph = candidateAlphabet.some(
+      (character) => sourceFont.charToGlyphIndex(character) > 0,
+    );
     const seed = this.generateFreshSeed();
-    const { mapping, variants } = await this.scrambleFont(seed, candidateAlphabet, candidateFrequencies);
+    const scramble = hasUsableSourceGlyph
+      ? await this.scrambleFont(seed, candidateAlphabet, candidateFrequencies)
+      : null;
+    const mapping = scramble?.mapping ?? {};
+    const variants = scramble?.variants ?? {};
+    reportUnmappedCharacterEvents(
+      collectUnmappedCharacterEvents(freqs, mapping, sourceFont),
+      unmappedCharacterPolicy,
+    );
     const puaHtml = obfuscateSelectorScopeHtml(
       html,
       normalizedSelectors,
       mapping,
       variants,
       secureRandU32(),
+      obfuscatedAttributes,
     );
     return {
       rawHtml: html,
@@ -2042,6 +2259,8 @@ export class FontObfuscator {
       mapping,
       variants,
       selectors: normalizedSelectors,
+      obfuscatedAttributes,
+      unmappedCharacterPolicy,
     };
   }
 
@@ -2053,9 +2272,13 @@ export class FontObfuscator {
    * If `hintHtml` is supplied the characters found in it are added to the
    * default alphabet so that all common characters are guaranteed to be mapped.
    */
-  async precomputeMapping(hintHtml?: string): Promise<PrecomputedMapping> {
+  async precomputeMapping(
+    hintHtml?: string,
+    options: MappingHintOptions = {},
+  ): Promise<PrecomputedMapping> {
+    const obfuscatedAttributes = normalizeObfuscatedAttributes(options.obfuscatedAttributes);
     const candidate = hintHtml
-      ? this.buildCandidateAlphabetData(hintHtml)
+      ? this.buildCandidateAlphabetData(hintHtml, undefined, obfuscatedAttributes)
       : { alphabet: [...this.alphabet], freqs: new Map<string, number>() };
     const candidateAlphabet = candidate.alphabet;
     const candidateFrequencies = toFrequencyRecord(candidate.freqs);
@@ -2088,12 +2311,56 @@ export class FontObfuscator {
     html: string,
     selectors: string[],
     precomputed: PrecomputedMapping,
-    options: ServePrecomputedOptions = {},
+    options: ServeWithMappingOptions = {},
   ): Promise<string> {
+    const obfuscatedAttributes = normalizeObfuscatedAttributes(options.obfuscatedAttributes);
+    const unmappedCharacterPolicy = normalizeUnmappedCharacterPolicy(
+      options.unmappedCharacterPolicy,
+    );
+    if (
+      options.onUnmappedCharacter !== undefined &&
+      typeof options.onUnmappedCharacter !== "function"
+    ) {
+      throw new TypeError("onUnmappedCharacter must be a function");
+    }
+    const styleNonce = normalizeStyleNonce(options.styleNonce);
     const normalizedSelectors = normalizeSelectors(selectors);
     if (normalizedSelectors.length === 0) return html;
 
     const { seed, mapping, variants, candidateAlphabet, candidateFrequencies } = precomputed;
+    const { freqs } = this.buildCandidateAlphabetData(
+      html,
+      normalizedSelectors,
+      obfuscatedAttributes,
+    );
+    excludeEncodedCharacters(freqs, mapping, variants);
+    const sourceFont = await this.loadSourceFont();
+    reportUnmappedCharacterEvents(
+      collectUnmappedCharacterEvents(freqs, mapping, sourceFont),
+      unmappedCharacterPolicy,
+      options.onUnmappedCharacter,
+    );
+    if (Object.keys(mapping).length === 0) {
+      let unchanged = obfuscateSelectorScopeHtml(
+        html,
+        normalizedSelectors,
+        mapping,
+        variants,
+        secureRandU32(),
+        obfuscatedAttributes,
+      );
+      if (options.devMode ?? this.devMode) {
+        const unmappedChars = this.findUnmappedChars(freqs, mapping);
+        if (unmappedChars.size > 0) {
+          unchanged = injectBeforeEndTag(
+            unchanged,
+            "body",
+            this.buildDevWarningPanel(unmappedChars, normalizedSelectors, styleNonce),
+          );
+        }
+      }
+      return unchanged;
+    }
     const pageKey = normalizePageKey(options.pageKey);
     const selectorKey = normalizeSelectorKey(normalizedSelectors);
 
@@ -2109,7 +2376,7 @@ export class FontObfuscator {
     const family = options.fontFamilyName ?? `Obf_${ticket.token.slice(0, 8)}`;
     const fontUrl = `${this.fontRoutePrefix}/${ticket.token}?exp=${ticket.expiry}&sig=${ticket.sig}`;
   const unicodeRange = generateUnicodeRangeCss(this.puaPlaneMode);
-  const style = `<style>@font-face{font-family:${safeCssStringLiteral(family)};src:url("${fontUrl}") format("truetype");font-display:${this.fontDisplay};unicode-range:${unicodeRange};}${normalizedSelectors.join(",")}{font-family:${safeCssStringLiteral(family)},sans-serif !important;}</style>`;
+    const style = `<style${styleNonceAttribute(styleNonce)}>@font-face{font-family:${safeCssStringLiteral(family)};src:url("${fontUrl}") format("truetype");font-display:${this.fontDisplay};unicode-range:${unicodeRange};}${normalizedSelectors.join(",")}{font-family:${safeCssStringLiteral(family)},sans-serif !important;}</style>`;
 
     let out = obfuscateSelectorScopeHtml(
       html,
@@ -2117,14 +2384,19 @@ export class FontObfuscator {
       mapping,
       variants,
       secureRandU32(),
+      obfuscatedAttributes,
     );
     out = injectBeforeEndTag(out, "head", style);
 
     const devMode = options.devMode ?? this.devMode;
     if (devMode) {
-      const unmappedChars = this.findUnmappedChars(html, mapping, normalizedSelectors);
+      const unmappedChars = this.findUnmappedChars(freqs, mapping);
       if (unmappedChars.size > 0) {
-        out = injectBeforeEndTag(out, "body", this.buildDevWarningPanel(unmappedChars, normalizedSelectors));
+        out = injectBeforeEndTag(
+          out,
+          "body",
+          this.buildDevWarningPanel(unmappedChars, normalizedSelectors, styleNonce),
+        );
       }
     }
 
@@ -2143,14 +2415,19 @@ export class FontObfuscator {
    *   alphabet so they are guaranteed to be mapped even before the first real
    *   request arrives.
    */
-  getRotatingMapping(hintHtml?: string): Promise<PrecomputedMapping> {
+  getRotatingMapping(
+    hintHtml?: string,
+    options: MappingHintOptions = {},
+  ): Promise<PrecomputedMapping> {
+    const obfuscatedAttributes = normalizeObfuscatedAttributes(options.obfuscatedAttributes);
     const candidate = hintHtml
-      ? this.buildCandidateAlphabetData(hintHtml)
+      ? this.buildCandidateAlphabetData(hintHtml, undefined, obfuscatedAttributes)
       : { alphabet: [...this.alphabet], freqs: new Map<string, number>() };
     const internalKey = JSON.stringify([
       candidate.alphabet,
       toFrequencyRecord(candidate.freqs),
       this.variantAllocator,
+      obfuscatedAttributes,
     ]);
     const now = Date.now();
     const entry = this.rotatingMappingMap.get(internalKey);
@@ -2159,7 +2436,7 @@ export class FontObfuscator {
         const oldest = this.rotatingMappingMap.keys().next().value;
         if (oldest !== undefined) this.rotatingMappingMap.delete(oldest);
       }
-      const pm = this.precomputeMapping(hintHtml);
+      const pm = this.precomputeMapping(hintHtml, { obfuscatedAttributes });
       // Clear the cached entry on failure so the next call can retry.
       pm.catch(() => {
         if (this.rotatingMappingMap.get(internalKey)?.pm === pm) {
@@ -2186,14 +2463,24 @@ export class FontObfuscator {
     html: string,
     selectors: string[],
     key = "",
+    options: HtmlContentOptions = {},
   ): Promise<PrecomputedPage> {
+    const obfuscatedAttributes = normalizeObfuscatedAttributes(options.obfuscatedAttributes);
+    const unmappedCharacterPolicy = normalizeUnmappedCharacterPolicy(
+      options.unmappedCharacterPolicy,
+    );
     // Include normalised selectors in the internal map key so that two different
     // pages sharing the same user-facing `key` (including the default "") but
     // targeting different selectors never receive each other's cached precomputed
     // page.  Use the full selector string (not a hash) to avoid collision risk.
     const normalizedSels = normalizeSelectors(selectors);
-    const selectorKey = normalizedSels.join("\x01");
-    const internalKey = `${key}\x00${selectorKey}`;
+    const internalKey = JSON.stringify([
+      key,
+      normalizedSels,
+      html,
+      obfuscatedAttributes,
+      unmappedCharacterPolicy,
+    ]);
     const now = Date.now();
     const entry = this.rotatingPageMap.get(internalKey);
     if (!entry || now - entry.createdAt >= this.mappingRotationIntervalMs) {
@@ -2203,7 +2490,10 @@ export class FontObfuscator {
         if (oldest !== undefined) this.rotatingPageMap.delete(oldest);
       }
       // Pass pre-normalised selectors — normalizeSelectors is idempotent so this is safe.
-      const page = this.precomputeHtml(html, normalizedSels);
+      const page = this.precomputeHtml(html, normalizedSels, {
+        obfuscatedAttributes,
+        unmappedCharacterPolicy,
+      });
       // Clear the cached entry on failure so the next call can retry.
       page.catch(() => {
         if (this.rotatingPageMap.get(internalKey)?.page === page) {
@@ -2237,8 +2527,53 @@ export class FontObfuscator {
       variants,
       selectors,
     } = page;
+    const obfuscatedAttributes = normalizeObfuscatedAttributes(page.obfuscatedAttributes);
+    const unmappedCharacterPolicy = normalizeUnmappedCharacterPolicy(
+      page.unmappedCharacterPolicy,
+    );
+    if (
+      options.onUnmappedCharacter !== undefined &&
+      typeof options.onUnmappedCharacter !== "function"
+    ) {
+      throw new TypeError("onUnmappedCharacter must be a function");
+    }
+    const styleNonce = normalizeStyleNonce(options.styleNonce);
+    const source = rawHtml ?? puaHtml;
     if (selectors.length === 0) return rawHtml ?? puaHtml;
 
+    const { freqs } = this.buildCandidateAlphabetData(
+      source,
+      selectors,
+      obfuscatedAttributes,
+    );
+    excludeEncodedCharacters(freqs, mapping, variants);
+    const sourceFont = await this.loadSourceFont();
+    reportUnmappedCharacterEvents(
+      collectUnmappedCharacterEvents(freqs, mapping, sourceFont),
+      unmappedCharacterPolicy,
+      options.onUnmappedCharacter,
+    );
+    if (Object.keys(mapping).length === 0) {
+      let unchanged = obfuscateSelectorScopeHtml(
+        source,
+        selectors,
+        mapping,
+        variants ?? {},
+        secureRandU32(),
+        obfuscatedAttributes,
+      );
+      if (options.devMode ?? this.devMode) {
+        const unmappedChars = this.findUnmappedChars(freqs, mapping);
+        if (unmappedChars.size > 0) {
+          unchanged = injectBeforeEndTag(
+            unchanged,
+            "body",
+            this.buildDevWarningPanel(unmappedChars, selectors, styleNonce),
+          );
+        }
+      }
+      return unchanged;
+    }
     const pageKey = normalizePageKey(options.pageKey);
     const selectorKey = normalizeSelectorKey(selectors);
 
@@ -2254,18 +2589,28 @@ export class FontObfuscator {
     const family = options.fontFamilyName ?? `Obf_${ticket.token.slice(0, 8)}`;
     const fontUrl = `${this.fontRoutePrefix}/${ticket.token}?exp=${ticket.expiry}&sig=${ticket.sig}`;
     const unicodeRange = generateUnicodeRangeCss(this.puaPlaneMode);
-    const style = `<style>@font-face{font-family:${safeCssStringLiteral(family)};src:url("${fontUrl}") format("truetype");font-display:${this.fontDisplay};unicode-range:${unicodeRange};}${selectors.join(",")}{font-family:${safeCssStringLiteral(family)},sans-serif !important;}</style>`;
+    const style = `<style${styleNonceAttribute(styleNonce)}>@font-face{font-family:${safeCssStringLiteral(family)};src:url("${fontUrl}") format("truetype");font-display:${this.fontDisplay};unicode-range:${unicodeRange};}${selectors.join(",")}{font-family:${safeCssStringLiteral(family)},sans-serif !important;}</style>`;
     // Re-obfuscate per request with a fresh variantSeed so digit-variant
     // codepoints differ between responses within the same rotation window.
-    const source = rawHtml ?? puaHtml;
-    let out = obfuscateSelectorScopeHtml(source, selectors, mapping, variants ?? {}, secureRandU32());
+    let out = obfuscateSelectorScopeHtml(
+      source,
+      selectors,
+      mapping,
+      variants ?? {},
+      secureRandU32(),
+      obfuscatedAttributes,
+    );
     out = injectBeforeEndTag(out, "head", style);
 
     const devMode = options.devMode ?? this.devMode;
     if (devMode) {
-      const unmappedChars = this.findUnmappedChars(source, mapping, selectors);
+      const unmappedChars = this.findUnmappedChars(freqs, mapping);
       if (unmappedChars.size > 0) {
-        out = injectBeforeEndTag(out, "body", this.buildDevWarningPanel(unmappedChars, selectors));
+        out = injectBeforeEndTag(
+          out,
+          "body",
+          this.buildDevWarningPanel(unmappedChars, selectors, styleNonce),
+        );
       }
     }
 
@@ -2287,6 +2632,17 @@ export class FontObfuscator {
     html: string,
     options: ObfuscateHtmlOptions,
   ): Promise<string> {
+    const obfuscatedAttributes = normalizeObfuscatedAttributes(options.obfuscatedAttributes);
+    const unmappedCharacterPolicy = normalizeUnmappedCharacterPolicy(
+      options.unmappedCharacterPolicy,
+    );
+    if (
+      options.onUnmappedCharacter !== undefined &&
+      typeof options.onUnmappedCharacter !== "function"
+    ) {
+      throw new TypeError("onUnmappedCharacter must be a function");
+    }
+    const styleNonce = normalizeStyleNonce(options.styleNonce);
     const selectors = normalizeSelectors(options.selectors);
     if (selectors.length === 0) return html;
 
@@ -2294,8 +2650,46 @@ export class FontObfuscator {
     const selectorKey = normalizeSelectorKey(selectors);
     const selectorHash = fnv1a32(`${pageKey}|${selectorKey}`);
     const scopedSeed = (secureRandU32() ^ selectorHash) >>> 0;
-    const { alphabet: candidateAlphabet, freqs } = this.buildCandidateAlphabetData(html, selectors);
+    const { alphabet: candidateAlphabet, freqs } = this.buildCandidateAlphabetData(
+      html,
+      selectors,
+      obfuscatedAttributes,
+    );
+    if (freqs.size === 0) return html;
     const candidateFrequencies = toFrequencyRecord(freqs);
+    const sourceFont = await this.loadSourceFont();
+    const hasUsableSourceGlyph = candidateAlphabet.some(
+      (character) => sourceFont.charToGlyphIndex(character) > 0,
+    );
+    const scramble = hasUsableSourceGlyph
+      ? await this.buildScramble(scopedSeed, candidateAlphabet, candidateFrequencies)
+      : null;
+    const mapping = scramble?.mapping ?? {};
+    const variants = scramble?.variants ?? {};
+    const unmappedEvents = collectUnmappedCharacterEvents(freqs, mapping, sourceFont);
+    reportUnmappedCharacterEvents(
+      unmappedEvents,
+      unmappedCharacterPolicy,
+      options.onUnmappedCharacter,
+    );
+
+    if (!scramble) {
+      let out = obfuscateSelectorScopeHtml(
+        html, selectors, mapping, variants, secureRandU32(), obfuscatedAttributes,
+      );
+      if (options.devMode ?? this.devMode) {
+        const unmapped = this.findUnmappedChars(freqs, mapping);
+        if (unmapped.size > 0) {
+          out = injectBeforeEndTag(
+            out,
+            "body",
+            this.buildDevWarningPanel(unmapped, selectors, styleNonce),
+          );
+        }
+      }
+      return out;
+    }
+
     const ticket = await this.createFontTicket({
       seed: scopedSeed,
       pageKey,
@@ -2304,43 +2698,48 @@ export class FontObfuscator {
       candidateFrequencies,
       clientFingerprint: normalizeClientFingerprint(options.clientFingerprint),
     });
-    // Build the scramble once here. Store the promise on the ticket so that
-    // maybeHandleFontRequest can reuse it instead of rebuilding from the seed.
-    // Use the uncached buildScramble path because obfuscateHtml uses a fresh
-    // seed every call and we don't want to pollute the precomputed rotation cache.
-    const scramblePromise = this.buildScramble(ticket.seed, candidateAlphabet, candidateFrequencies);
     const storedTicket = this.fontTickets.get(ticket.token);
-    if (storedTicket) storedTicket.cachedScramble = scramblePromise;
-    const { mapping, variants } = await scramblePromise;
+    if (storedTicket) storedTicket.cachedScramble = Promise.resolve(scramble);
 
     const devMode = options.devMode ?? this.devMode;
     let unmappedChars: Set<string> | null = null;
     if (devMode) {
-      unmappedChars = this.findUnmappedChars(html, mapping, selectors);
+      unmappedChars = this.findUnmappedChars(freqs, mapping);
     }
 
     const family = options.fontFamilyName ?? `Obf_${ticket.token.slice(0, 8)}`;
     const fontUrl = `${this.fontRoutePrefix}/${ticket.token}?exp=${ticket.expiry}&sig=${ticket.sig}`;
     const unicodeRange = generateUnicodeRangeCss(this.puaPlaneMode);
-    const style = `<style>@font-face{font-family:${safeCssStringLiteral(family)};src:url("${fontUrl}") format("truetype");font-display:${this.fontDisplay};unicode-range:${unicodeRange};}${selectors.join(",")}{font-family:${safeCssStringLiteral(family)},sans-serif !important;}</style>`;
+    const style = `<style${styleNonceAttribute(styleNonce)}>@font-face{font-family:${safeCssStringLiteral(family)};src:url("${fontUrl}") format("truetype");font-display:${this.fontDisplay};unicode-range:${unicodeRange};}${selectors.join(",")}{font-family:${safeCssStringLiteral(family)},sans-serif !important;}</style>`;
 
-    let out = obfuscateSelectorScopeHtml(html, selectors, mapping, variants, secureRandU32());
+    let out = obfuscateSelectorScopeHtml(
+      html,
+      selectors,
+      mapping,
+      variants,
+      secureRandU32(),
+      obfuscatedAttributes,
+    );
     out = injectBeforeEndTag(out, "head", style);
 
     if (devMode && unmappedChars && unmappedChars.size > 0) {
-      const warningHtml = this.buildDevWarningPanel(unmappedChars, selectors);
+      const warningHtml = this.buildDevWarningPanel(unmappedChars, selectors, styleNonce);
       out = injectBeforeEndTag(out, "body", warningHtml);
     }
 
     return out;
   }
 
-  private buildCandidateAlphabetData(html: string, selectors?: string[]): CandidateAlphabetData {
+  private buildCandidateAlphabetData(
+    html: string,
+    selectors?: string[],
+    obfuscatedAttributes: readonly string[] = [],
+  ): CandidateAlphabetData {
     const out: string[] = [];
     const seen = new Set<string>();
     const dynamicData = selectors && selectors.length > 0
-      ? extractTextDataFromSelectorScopeHtml(html, selectors)
-      : extractTextDataFromHtml(html);
+      ? extractTextDataFromSelectorScopeHtml(html, selectors, obfuscatedAttributes)
+      : extractTextDataFromHtml(html, obfuscatedAttributes);
     const dynamicChars = dynamicData.alphabet;
 
     for (const ch of dynamicChars) {
@@ -2359,97 +2758,12 @@ export class FontObfuscator {
   }
 
   private findUnmappedChars(
-    html: string,
+    frequencies: ReadonlyMap<string, number>,
     mapping: Record<string, number>,
-    selectors: string[],
   ): Set<string> {
     const unmapped = new Set<string>();
-
-    // Walk the HTML using the same selector-scope logic as obfuscateSelectorScopeHtml.
-    // Only collect chars from within selector-matched element subtrees so that text
-    // outside the protected selectors does not generate false-positive warnings.
-    const sets = buildSelectorSets(selectors);
-    if (sets.ids.size === 0 && sets.classes.size === 0) return unmapped;
-
-    const stack: SelectorFrame[] = [];
-    let targetDepth = 0;
-    let noParseDepth = 0;
-    let i = 0;
-
-    const collectUnmapped = (text: string) => {
-      for (const { ch } of decodeHtmlTextUnits(text, true)) {
-        if (!/\s/u.test(ch) && !mapping[ch]) {
-          unmapped.add(ch);
-        }
-      }
-    };
-
-    while (i < html.length) {
-      if (html[i] !== "<") {
-        const next = html.indexOf("<", i);
-        const end = next === -1 ? html.length : next;
-        if (targetDepth > 0 && noParseDepth === 0) {
-          collectUnmapped(html.slice(i, end));
-        }
-        i = end;
-        continue;
-      }
-
-      if (html.startsWith("<!--", i)) {
-        const end = html.indexOf("-->", i + 4);
-        i = end === -1 ? html.length : end + 3;
-        continue;
-      }
-
-      if (noParseDepth > 0) {
-        let innerTag = "";
-        for (let k = stack.length - 1; k >= 0; k--) {
-          if (stack[k].inNoParseScope) { innerTag = stack[k].tagName; break; }
-        }
-        if (innerTag && !startsWithClosingTagAt(html, i, innerTag)) {
-          i++;
-          continue;
-        }
-      }
-
-      const tagEnd = indexOfTagEnd(html, i + 1);
-      const rawTag = html.slice(i, tagEnd + 1);
-
-      if (/^<\s*\//.test(rawTag)) {
-        const closeName = parseTagName(rawTag);
-        if (closeName) {
-          for (let k = stack.length - 1; k >= 0; k--) {
-            if (stack[k].tagName !== closeName) continue;
-            for (let p = stack.length - 1; p >= k; p--) {
-              const frame = stack.pop()!;
-              if (frame.inTargetScope) targetDepth -= 1;
-              if (frame.inNoParseScope) noParseDepth -= 1;
-            }
-            break;
-          }
-        }
-        i = tagEnd + 1;
-        continue;
-      }
-
-      const tagName = parseTagName(rawTag);
-      const selfClose = /\/\s*>$/.test(rawTag) || (tagName !== null && HTML_VOID_ELEMENTS.has(tagName));
-      const noParseTag = tagName === "script" || tagName === "style" || tagName === "textarea";
-      const inTargetScope = targetDepth > 0 || matchesSelectorSets(rawTag, sets);
-
-      // Collect unmapped chars from user-visible attributes (placeholder, alt, title…)
-      // of elements that are themselves matched or are inside a matched subtree.
-      if (inTargetScope && noParseDepth === 0) {
-        collectUnmapped(extractUserVisibleAttributeText(rawTag));
-      }
-
-      if (tagName && !selfClose) {
-        stack.push({ tagName, inTargetScope, inNoParseScope: noParseTag });
-        if (inTargetScope) targetDepth += 1;
-        if (noParseTag) noParseDepth += 1;
-      }
-
-      i = tagEnd + 1;
+    for (const ch of frequencies.keys()) {
+      if (mapping[ch] === undefined) unmapped.add(ch);
     }
 
     return unmapped;
@@ -2458,6 +2772,7 @@ export class FontObfuscator {
   private buildDevWarningPanel(
     unmappedChars: Set<string>,
     selectors: string[],
+    styleNonce?: string,
   ): string {
     const chars = Array.from(unmappedChars);
     const codes = chars
@@ -2474,7 +2789,7 @@ export class FontObfuscator {
       .join(", ");
 
     const style = `
-<style>
+<style${styleNonceAttribute(styleNonce)}>
 ._dev_warning {
   position: fixed;
   bottom: 20px;
@@ -2730,14 +3045,14 @@ export class FontObfuscator {
           () => ac.abort(new Error("font fetch timed out after 30 s")),
           30_000,
         );
-        let res: Response;
+        let bytes: Uint8Array<ArrayBuffer>;
         try {
-          res = await fetch(this.fontUrl, { signal: ac.signal });
+          const res = await fetch(this.fontUrl, { signal: ac.signal });
+          if (!res.ok) throw new Error(`failed to fetch font: ${res.status}`);
+          bytes = new Uint8Array(await res.arrayBuffer());
         } finally {
           clearTimeout(fetchTimer);
         }
-        if (!res.ok) throw new Error(`failed to fetch font: ${res.status}`);
-        let bytes = new Uint8Array(await res.arrayBuffer());
 
         if (
           bytes.length >= 4 && bytes[0] === 0x77 && bytes[1] === 0x4f &&

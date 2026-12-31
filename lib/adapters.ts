@@ -4,7 +4,9 @@ import type { FontObfuscator, ObfuscateHtmlOptions } from "./fontObfuscator.ts";
  * Options shared by all adapter helpers.
  * Extends {@link ObfuscateHtmlOptions} with adapter-specific controls.
  */
-export interface AdapterObfuscationOptions extends ObfuscateHtmlOptions {
+export interface AdapterObfuscationOptions extends Omit<ObfuscateHtmlOptions, "styleNonce"> {
+  /** Fixed nonce or a provider called once for each HTML request. */
+  styleNonce?: string | ((request: Request) => string);
   /**
    * Request paths matching any of these patterns are passed through without
    * obfuscation.  Use this to skip static-asset prefixes such as
@@ -15,7 +17,7 @@ export interface AdapterObfuscationOptions extends ObfuscateHtmlOptions {
 
 function shouldSkipPath(pathname: string, patterns: RegExp[] | undefined): boolean {
   if (!patterns || patterns.length === 0) return false;
-  return patterns.some((p) => p.test(pathname));
+  return patterns.some((p) => (p.global || p.sticky ? new RegExp(p) : p).test(pathname));
 }
 
 /**
@@ -34,8 +36,9 @@ export async function obfuscateHtmlResponse(
   options: AdapterObfuscationOptions,
   req?: Request,
 ): Promise<Response> {
-  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
-  if (!contentType.includes("text/html")) {
+  const mimeType = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+  if (mimeType !== "text/html") return response;
+  if (req && options.skipPathPatterns && shouldSkipPath(new URL(req.url).pathname, options.skipPathPatterns)) {
     return response;
   }
 
@@ -50,14 +53,36 @@ export async function obfuscateHtmlResponse(
     });
   }
 
+  if (response.body === null) return response;
+
+  let styleNonce: string | undefined;
+  if (typeof options.styleNonce === "function") {
+    if (!req) {
+      throw new TypeError("a request is required when styleNonce is a provider");
+    }
+    styleNonce = options.styleNonce(req);
+    if (typeof styleNonce !== "string") {
+      throw new TypeError("styleNonce provider must return a string");
+    }
+  } else {
+    styleNonce = options.styleNonce;
+    if (styleNonce !== undefined && typeof styleNonce !== "string") {
+      throw new TypeError("styleNonce must be a string");
+    }
+  }
+
   const source = await response.text();
   const html = await obfuscator.obfuscateHtml(source, {
     selectors: options.selectors,
     fontFamilyName: options.fontFamilyName,
     devMode: options.devMode,
-    pageKey: req ? new URL(req.url).pathname : "/",
+    obfuscatedAttributes: options.obfuscatedAttributes,
+    unmappedCharacterPolicy: options.unmappedCharacterPolicy,
+    styleNonce,
+    onUnmappedCharacter: options.onUnmappedCharacter,
+    pageKey: options.pageKey ?? (req ? new URL(req.url).pathname : "/"),
     // Use the obfuscator's own getClientFingerprint so trustedProxies is respected.
-    clientFingerprint: req ? obfuscator.getClientFingerprint(req) : undefined,
+    clientFingerprint: req ? obfuscator.getClientFingerprint(req) : options.clientFingerprint,
   });
 
   const headers = new Headers(response.headers);
@@ -103,14 +128,13 @@ export function withFetchObfuscation<Args extends unknown[]>(
   options: AdapterObfuscationOptions,
 ): (req: Request, ...args: Args) => Promise<Response> {
   return async (req: Request, ...args: Args): Promise<Response> => {
-    const url = new URL(req.url);
-    if (!shouldSkipPath(url.pathname, options.skipPathPatterns)) {
-      const fontRes = await obfuscator.maybeHandleFontRequest(req);
-      if (fontRes) return fontRes;
-    }
+    const { skipPathPatterns, ...htmlOptions } = options;
+    if (shouldSkipPath(new URL(req.url).pathname, skipPathPatterns)) return handler(req, ...args);
+    const fontRes = await obfuscator.maybeHandleFontRequest(req);
+    if (fontRes) return fontRes;
 
     const response = await handler(req, ...args);
-    return obfuscateHtmlResponse(response, obfuscator, options, req);
+    return obfuscateHtmlResponse(response, obfuscator, htmlOptions, req);
   };
 }
 
@@ -134,13 +158,12 @@ export function withSvelteKitHandleObfuscation(
   options: AdapterObfuscationOptions,
 ): (input: SvelteKitHandleInput) => Promise<Response> {
   return async (input: SvelteKitHandleInput): Promise<Response> => {
-    const pathname = new URL(input.event.request.url).pathname;
-    if (!shouldSkipPath(pathname, options.skipPathPatterns)) {
-      const fontRes = await obfuscator.maybeHandleFontRequest(input.event.request);
-      if (fontRes) return fontRes;
-    }
+    const { skipPathPatterns, ...htmlOptions } = options;
+    if (shouldSkipPath(new URL(input.event.request.url).pathname, skipPathPatterns)) return handle(input);
+    const fontRes = await obfuscator.maybeHandleFontRequest(input.event.request);
+    if (fontRes) return fontRes;
 
     const response = await handle(input);
-    return obfuscateHtmlResponse(response, obfuscator, options, input.event.request);
+    return obfuscateHtmlResponse(response, obfuscator, htmlOptions, input.event.request);
   };
 }

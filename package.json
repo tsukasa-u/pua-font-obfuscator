@@ -17,12 +17,12 @@
   "packageManager": "pnpm@10.20.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/tsukasa-u/strong-stoat-61.git"
+    "url": "git+https://github.com/tsukasa-u/pua-font-obfuscator.git"
   },
   "bugs": {
-    "url": "https://github.com/tsukasa-u/strong-stoat-61/issues"
+    "url": "https://github.com/tsukasa-u/pua-font-obfuscator/issues"
   },
-  "homepage": "https://github.com/tsukasa-u/strong-stoat-61#readme",
+  "homepage": "https://github.com/tsukasa-u/pua-font-obfuscator#readme",
   "publishConfig": {
     "access": "public"
   },
@@ -35,6 +35,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "import": "./dist/react.js"
     }
   },
   "files": [
@@ -44,20 +48,13 @@
   ],
   "scripts": {
     "dev": "deno run --allow-net main.ts",
-    "build": "tsup lib/index.ts --format esm --dts --clean",
+    "build": "tsup lib/index.ts lib/react.ts --format esm --dts --clean",
     "prepack": "pnpm build",
-    "check": "tsc --noEmit",
+    "check": "pnpm build && tsc --noEmit",
     "test": "vitest run",
     "example:fetch": "pnpm build && tsx examples/fetch/main.ts",
-    "example:fetch:jsx": "pnpm build && tsx examples/fetch/jsxExample.jsx",
-    "example:fetch:tsx": "pnpm build && tsx examples/fetch/main.tsx",
     "example:hono": "pnpm build && tsx examples/hono/main.ts",
-    "example:next": "pnpm build && tsx examples/next/main.ts",
-    "example:remix": "pnpm build && tsx examples/remix/main.ts",
-    "example:astro": "pnpm build && tsx examples/astro/main.ts",
-    "example:sveltekit": "pnpm build && tsx examples/sveltekit/main.ts",
     "example:react": "pnpm build && tsx examples/react/main.tsx",
-    "example:vue": "pnpm build && tsx examples/vue/main.ts",
     "verify:examples": "bash scripts/verify_examples.sh",
     "phase-c:build-assets": "tsx scripts/test-supp-pua.ts",
     "phase-c:serve-tmp": "cd /tmp && python3 -m http.server 8888",
@@ -72,34 +69,30 @@
     "opentype.js": "^2.0.0",
     "wawoff2": "^2.0.1"
   },
+  "peerDependencies": {
+    "react": "^18.0.0 || ^19.0.0"
+  },
+  "peerDependenciesMeta": {
+    "react": { "optional": true }
+  },
   "devDependencies": {
     "@types/he": "^1.2.3",
-    "@types/node": "catalog:",
-    "@vue/server-renderer": "catalog:",
-    "hono": "catalog:",
+    "@types/node": "^22.19.20",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "hono": "^4.13.26",
     "playwright": "^1.60.0",
-    "react": "catalog:",
-    "react-dom": "catalog:",
-    "solid-js": "catalog:",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7",
     "tsup": "^8.5.1",
-    "tsx": "catalog:",
-    "typescript": "catalog:",
-    "vitest": "^4.1.11",
-    "vue": "catalog:"
+    "tsx": "^4.22.4",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.11"
   },
   "pnpm": {
     "overrides": {
-      "h3": ">=1.15.11",
       "postcss": ">=8.5.10",
-      "astro": ">=6.1.6",
-      "cookie": ">=0.7.2 <1.0.0",
-      "tsup>esbuild": ">=0.28.2",
-      "tar": ">=7.5.22",
-      "qs": ">=6.16.0",
-      "turbo-stream": ">=3.2.1",
-      "undici": ">=6.28.0 <7",
-      "ws": ">=8.21.3",
-      "estree-util-value-to-estree": ">=3.3.3"
+      "tsup>esbuild": ">=0.28.2"
     }
   }
 }

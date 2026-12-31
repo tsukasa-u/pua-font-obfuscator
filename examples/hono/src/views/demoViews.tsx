@@ -13,7 +13,7 @@ function DemoLayout(props: { title: string; heading: string; children: ReactNode
         <h1>{props.heading}</h1>
         <nav>
           <a href="/">基本難読化</a>
-          <a href="/pre-encoded">事前難読化状態</a>
+          <a href="/pre-encoded">状態文字列の難読化</a>
         </nav>
         {props.children}
       </body>
@@ -24,12 +24,12 @@ function DemoLayout(props: { title: string; heading: string; children: ReactNode
 function pageCard(pathname: string): { title: string; body: ReactNode } {
   if (pathname === "/pre-encoded") {
     return {
-      title: "事前難読化状態デモ",
+      title: "状態文字列の難読化デモ",
       body: (
         <div className="card">
-          <h2>事前エンコード済み状態</h2>
+          <h2>ワークフローの状態</h2>
           <p className="secret">workflow-state: cedar</p>
-          <p>サーバー側で事前難読化した文字列状態を利用する例です。</p>
+          <p>Hono が返す HTML の状態文字列をアダプターで難読化する例です。</p>
         </div>
       ),
     };

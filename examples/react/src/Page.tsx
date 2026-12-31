@@ -1,4 +1,5 @@
 /** @jsxRuntime automatic */
+import { Obfuscate } from "pua-font-obfuscator/react";
 
 type ReactPageProps = {
   pathname: string;
@@ -9,7 +10,7 @@ function bodyFor(pathname: string) {
     return (
       <section>
         <h2>事前エンコード済み状態</h2>
-        <p className="secret">workflow-state: cedar</p>
+        <p><Obfuscate>workflow-state: cedar</Obfuscate></p>
         <p>サーバー側で事前難読化した文字列状態を利用する例です。</p>
       </section>
     );
@@ -17,7 +18,7 @@ function bodyFor(pathname: string) {
   return (
     <section>
       <h2>通常文字列の難読化</h2>
-      <p className="secret">このテキストは難読化されます。Hello World</p>
+      <p><Obfuscate>このテキストは難読化されます。Hello World</Obfuscate></p>
       <p>最小の HTML 変換デモです。</p>
     </section>
   );

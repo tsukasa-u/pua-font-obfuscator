@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Optional `pua-font-obfuscator/react` entry point with `<Obfuscate>` and `OBFUSCATE_SELECTOR` for server-rendered HTML.
+- CSP style nonces, opt-in attribute transformation and unmapped character reporting.
 - Supplementary PUA support (experimental):
   - New option `puaPlaneMode: "bmp" | "bmp+supplementary"`
   - Capacity expands from 6,400 to 137,468 codepoints in supplementary mode

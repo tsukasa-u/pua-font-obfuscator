@@ -10,7 +10,9 @@ Numeric counter demos are intentionally omitted. Use string-based state if you n
 
 ## Run
 
+From the repository root:
+
 ```bash
-pnpm install
-pnpm dev
+pnpm install --frozen-lockfile
+pnpm example:hono
 ```
